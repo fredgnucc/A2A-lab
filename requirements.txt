@@ -1,0 +1,4 @@
+requests>=2.31
+pyyaml>=6
+google-auth>=2.30   # ADC -> access token only; every API call is raw REST
+pytest>=8           # offline tests: python -m pytest tests

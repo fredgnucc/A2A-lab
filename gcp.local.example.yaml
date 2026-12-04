@@ -1,0 +1,16 @@
+# Copy to gcp.local.yaml (git-ignored) and fill in. Env vars GCP_BILLING_ACCOUNT, GCP_PARENT,
+# GCP_PROJECT_ID and GCP_PROJECT_NUMBER override these values.
+
+# GET https://cloudbilling.googleapis.com/v1/billingAccounts -> "name" of the open account
+billingAccount: billingAccounts/000000-000000-000000
+
+# GET https://cloudresourcemanager.googleapis.com/v3/organizations:search -> "name".
+# Leave empty for a Gmail account without an organization (the project then has no parent).
+parent: organizations/000000000000
+
+# Optional: pin an existing project id instead of the derived <namePrefix>-<hash>.
+projectId: ""
+
+# Set after the first `up project` (it prints the number): every later run checks that the
+# project id still resolves to this number, so a typo or a reused id can't target another project.
+projectNumber: ""

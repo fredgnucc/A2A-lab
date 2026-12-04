@@ -1,0 +1,2 @@
+google-adk[mcp]==2.15.1
+google-cloud-aiplatform[agent_engines]==2.10.0

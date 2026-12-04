@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+logs/
+
+# Private, local only: billing account, organization, project number
+gcp.local.yaml
+AGENTS.md
+notes/

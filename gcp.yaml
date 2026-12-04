@@ -1,0 +1,116 @@
+# A2A-Multicloud, Google Cloud side: the single source of truth.
+# Private values (billing account, organization, project number) are NOT here: they live in
+# gcp.local.yaml (git-ignored). Copy gcp.local.example.yaml and fill it in (docs/gcp/access.md).
+
+namePrefix: a2amc      # every derived name starts with it; the project id is <namePrefix>-<hash>
+nameSeed: 1            # change it for a fresh project id (a deleted id stays reserved for 30 days)
+
+# Layer `project`. A project has no region: each resource picks its own later.
+project:
+  displayName: agent-to-agent lab  # 4-30 characters, shown in the console
+  labels:                           # lowercase keys/values; useful to filter billing reports
+    lab: a2a-multicloud
+
+# Layer `apis`: APIs to enable on the project (Azure: register resource providers).
+# A project created through the API starts with none enabled, not even Service Usage.
+apis:
+  - serviceusage.googleapis.com   # lets calls carry x-goog-user-project: <project> later
+  - aiplatform.googleapis.com     # Gemini (Agent Platform, ex Vertex AI)
+  - compute.googleapis.com        # VPC, firewall, VM (also creates a `default` VPC, see network.removeDefault)
+  - iam.googleapis.com            # service accounts (the VM's identity)
+  - dns.googleapis.com            # Cloud DNS private zones (layer psc)
+  - servicedirectory.googleapis.com  # PSC endpoints register their p.googleapis.com names there
+  - logging.googleapis.com        # the agent reads the firewall log through the managed logging MCP server
+  - cloudresourcemanager.googleapis.com  # Agent Runtime's ADK app turns the project number into its id
+
+# `python lab.py ask "..."`: Gemini is a Google-managed model, nothing to deploy.
+model:
+  location: global                # any region, no residency guarantee (lab choice); or eu, europe-west3...
+  name: gemini-3.5-flash-lite     # small and cheap; see docs locations page for the list
+
+# Layer `network`. Names get the prefix: a2amc-vpc, a2amc-zrh, a2amc-iap-ssh.
+# A VPC is global (Azure VNet is regional); each subnet picks its region and brings its own range.
+network:
+  name: vpc
+  removeDefault: true             # the auto `default` VPC opens SSH/RDP to 0.0.0.0/0: delete it
+  subnets:
+    - name: zrh
+      region: europe-west6        # Zurich
+      cidr: 10.50.0.0/24
+      privateGoogleAccess: true   # reach *.googleapis.com without an external IP or NAT
+    - name: agent                 # for the network attachment: Agent Runtime's PSC interface takes IPs here
+      region: europe-west6        # same region as the agent
+      cidr: 10.50.1.0/28          # /28 is the documented size; RFC 1918 only
+      privateGoogleAccess: false  # no VMs here, only the agent's interface
+  # Implied rules: deny all ingress, allow all egress (stateful). Only what is listed here gets in.
+  firewall:
+    - name: iap-ssh
+      sources: [35.235.240.0/20]  # IAP TCP forwarding range (Google-documented); not the internet
+      allow: ["tcp:22"]
+      targetTags: [iap-ssh]       # only VMs carrying this network tag
+      log: true                   # each allowed connection shows up in Logs Explorer
+    - name: agent-mcp
+      sources: [10.50.1.0/28]     # the agent subnet: the hosted agent's calls come from there
+      allow: ["tcp:8080"]         # the MCP server on the VM
+      targetTags: [mcp]
+      log: true                   # proof: the agent's source IP shows up in Logs Explorer
+
+# Layer `vm`: one entry per VM. Each gets its own service account <prefix>-<name> (roles listed below).
+# e2-micro, no external IP, OS Login. Other sections point at a VM by its name (mcp.vm).
+# Cost (billing catalog, Zurich, 2026-12-01): ~0.011 USD/h + 10 GB balanced disk 1.30 USD/month, per VM.
+vms:
+  - name: jump
+    zone: europe-west6-a
+    subnet: zrh                     # a network.subnets name
+    machineType: e2-micro           # 2 shared vCPU (0.25 billed), 1 GB
+    image: projects/debian-cloud/global/images/family/debian-13   # latest trixie image at create time
+    diskGb: 10
+    tags: [iap-ssh, mcp]            # match the firewall rules' targetTags (iap-ssh: SSH, mcp: the agent's calls)
+    roles:                          # project roles for this VM's service account (a2amc-jump@...)
+      - roles/aiplatform.user       # call Gemini with the token from the metadata server
+
+# Layer `psc`: Google APIs on a private IP of the VPC (Azure: private endpoint + privatelink zone).
+# Endpoint a2amcapis (no hyphen allowed), address a2amc-apis-ip, one private zone per host.
+# Cost: ~0.01 USD/h per endpoint (~7 USD/month) + 0.20 USD/month per zone.
+psc:
+  name: apis
+  ip: 10.255.0.2                  # any internal IP outside every subnet of the VPC
+  target: all-apis                # every Google API (vpc-sc: only those VPC Service Controls supports)
+  region: europe-west6            # Service Directory region for the endpoint's p.googleapis.com names
+  hosts:                          # narrow on purpose: a googleapis.com zone would shadow every other API name
+    - aiplatform.googleapis.com               # global endpoint (lab.py ask)
+    - europe-west6-aiplatform.googleapis.com  # regional endpoint (data stays in Zurich)
+
+# Layer `mcp`: a tiny MCP server on one VM (agents/gcp/vm_mcp/server.py, stdlib only: no internet).
+# Two read-only tools: whoami (caller's source IP: proves the agent's PSC interface path) and dns_lookup.
+# Shipped as the VM's startup script (Azure: Custom Script Extension); status read back as a guest attribute.
+# No auth on the server: the firewall rule agent-mcp is the boundary (agent subnet only). Cost: 0.
+mcp:
+  vm: jump                        # a vms name: the server runs there
+  port: 8080                      # network.firewall agent-mcp must allow it to a tag of that VM
+
+# Layers `attachment` and `agent`: an ADK agent (agents/gcp/architect) on Agent Runtime, ex Agent Engine
+# (Azure: a Foundry hosted agent). Its PSC interface takes an IP in agent.subnet through the network
+# attachment <prefix>-<subnet>: that is how it reaches the VM's MCP server (Azure: VNet injection).
+# Google APIs (Gemini, managed MCP servers) still leave through Google's network, not the VPC.
+# Service account <prefix>-<name> with the roles below. Cost: ~0.085 USD/vCPU-h + ~0.009 USD/GiB-h while
+# a request runs; minInstances 0 means no idle cost. Plus Gemini tokens.
+agent:
+  name: architect
+  region: europe-west6            # Agent Runtime in Zurich
+  subnet: agent                   # a network.subnets name in the same region
+  model:
+    location: global              # Gemini answers on global only in this project (europe-west6: 404)
+    name: gemini-3.5-flash
+  cpu: "1"
+  memory: 2Gi
+  minInstances: 0
+  maxInstances: 1
+  roles:
+    - roles/aiplatform.user       # call Gemini
+    - roles/mcp.toolUser          # mcp.tools.call: required for any Google Cloud MCP server, on top of the service role
+    - roles/compute.viewer        # compute MCP tools (read-only list)
+    - roles/logging.viewer        # logging MCP tool: read the agent-mcp firewall log
+  googleMcp:                      # Google-managed MCP servers https://<service>.googleapis.com/mcp
+    compute: [list_instances, get_instance_basic_info]   # allowlist: the server also has create/delete
+    logging: [list_log_entries]
