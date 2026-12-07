@@ -12,6 +12,24 @@ Agent calls a private Foundry agent as an MCP tool. It covers:
    VPC: it calls the VM's MCP server on a private IP, and Google's managed MCP servers (Compute, Logging)
    over Google's network.
 
+## Where this is going
+
+This repo is one building block of a larger goal: **agents that take over a multicloud network setup**.
+They read it, check it against what it should be, and explain or fix what is wrong. The blocks are
+being built one at a time, each one usable on its own:
+
+| Block | Repo | What it brings |
+|---|---|---|
+| The network | [multicloud-connectivity-lab](https://github.com/fredgnucc/multicloud-connectivity-lab) | Azure ExpressRoute and Google Cloud Partner Interconnect joined through a Megaport Cloud Router, with live route and BGP views |
+| Agents on Azure | [foundry-sre-agent-lab-a2a](https://github.com/fredgnucc/foundry-sre-agent-lab-a2a) | an Azure SRE Agent calling a private Foundry agent as an MCP tool, every AI call through an APIM AI gateway |
+| Agents on Google Cloud | this repo | an ADK agent on Agent Runtime calling MCP servers inside a VPC over private paths, plus a comparison of agent frameworks |
+
+The next step is an agent team that works on the network itself. A lead agent hands each cloud to a
+specialist: Azure ExpressRoute, the Megaport router, and the Google Cloud Router. Each specialist reads
+routes and BGP state through read-only tools. A code check, not the LLM, verifies the end-to-end path
+before a writer reports it. It starts read-only and is built offline on recorded outputs of the
+connectivity lab. Changes come later, behind a human approval.
+
 Plain Python with raw Google REST: no Terraform, no SDK classes, `gcloud` only for the login. `gcp.yaml`
 is the single source of truth; resource names derive from its `namePrefix` (`a2amc` below).
 
@@ -187,6 +205,33 @@ python lab.py agent "..." -vv   # every ADK event as received
 
 Check: each `CALL` and `RESP` line; `whoami` returns a `caller_ip` in `10.50.1.0/28`, the same IPs as the
 attachment's endpoints. Logs Explorer shows the same IPs allowed by `a2amc-agent-mcp` to `10.50.0.2:8080`.
+
+## Agent frameworks side by side (local)
+
+The same small team built three times, with ADK, LangGraph and CrewAI, to compare how each one
+coordinates agents. A supervisor hands the work to two specialists. `ip_planner` has three tools:
+CIDR overlap, a free range, and usable IPs per cloud. `writer` writes the answer. Every version uses the
+same task, tools, model (Gemini on Vertex AI) and meter. It runs on your machine and needs only Part 1,
+steps 1 to 3.
+
+```powershell
+.venv\Scripts\python agents\gcp\compare\run.py adk         # or langgraph, crewai
+```
+
+Our runs, 3 per framework, all correct:
+
+| Framework | How it coordinates | LLM calls | Tokens in | Time |
+|---|---|---|---|---|
+| ADK | specialists as tools (`AgentTool`), shared state | 6–7 | ~2.8k | ~21 s |
+| LangGraph | explicit graph, the supervisor routes with structured output | 6–7 | ~2.5k | ~12 s |
+| CrewAI | hierarchical crew, a manager LLM delegates | 7 | ~5.2k | 18–41 s |
+
+What broke on the way, and the fix:
+- The specialist that wrote the answer lost the facts at the handoff. Pass them in shared state, not in
+  the prompt.
+- One bad tool argument raised an exception and stopped the whole team. Tools now return errors as data.
+- The framework handles the mechanics, and here an LLM routes on purpose. Any decision you can write as an
+  `if` is cheaper and more reliable in code.
 
 ## Clean up
 
